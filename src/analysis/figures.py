@@ -10,6 +10,7 @@ import pandas as pd
 import pycountry
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Rectangle
+from matplotlib.transforms import ScaledTranslation
 
 from common.Messages import map_not_found, unmatched_countries
 from common.paths import MAP_FILE
@@ -162,7 +163,7 @@ def evidence_study_profile(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
     tasks = _tasks(analysis_cfg)
     counts = master.dropna(subset=["Year"]).groupby(["Year", "Task"])["Study ID"].nunique().unstack(fill_value=0).reindex(columns=tasks, fill_value=0).sort_index()
     fig = plt.figure(figsize=figure_size(fig_cfg, "evidence_study_profile"))
-    grid = fig.add_gridspec(1, 2, width_ratios=[1.15, 1.0], wspace=0.28)
+    grid = fig.add_gridspec(1, 2, width_ratios=[1.02, 1.18], wspace=0.32)
     year_ax = fig.add_subplot(grid[0, 0])
     size_ax = fig.add_subplot(grid[0, 1])
     x = np.arange(len(counts))
@@ -208,13 +209,14 @@ def evidence_study_profile(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
     shown_values = [values for values in data if len(values)]
     for index, values in enumerate(shown_values, start=1):
         size_ax.scatter(rng.normal(index, 0.06, len(values)), values, s=8, color="#4D4D4D", alpha=0.45, edgecolors="none")
+    low, _ = size_ax.get_ylim()
+    highest = max(values.max() for values in shown_values)
+    size_ax.set_ylim(low, highest * 20)
+    for index, values in enumerate(shown_values, start=1):
         task = shown[index - 1]
         task_count = int(master.loc[master["Task"].eq(task), "Study ID"].nunique())
         share = 100 * len(values) / task_count if task_count else 0
-        size_ax.text(index, values.max() * 1.55, f"n = {len(values)} ({share:.1f}%)", ha="center", va="bottom", fontsize=8.5, color="#333333")
-    low, _ = size_ax.get_ylim()
-    highest = max(values.max() for values in shown_values)
-    size_ax.set_ylim(low, highest * 3.4)
+        size_ax.text(index, 0.97, f"n = {len(values)}\n({share:.1f}%)", transform=size_ax.get_xaxis_transform(), ha="center", va="top", fontsize=8, color="#333333", linespacing=1.15, clip_on=False)
     size_ax.tick_params(axis="both", labelsize=9)
     _gray_frame(size_ax)
     size_panel = _panel_cfg(fig_cfg, "evidence_study_profile", "B")
@@ -280,7 +282,7 @@ def evidence_geography(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
 
 
 def _item_category(frame: pd.DataFrame, item: str, category: str) -> pd.Series:
-    pairs = frame.dropna(subset=[item, category]).drop_duplicates([item, category])
+    pairs = frame.dropna(subset=[item, category])
     return pairs.groupby(item)[category].agg(lambda values: values.mode().iloc[0])
 
 
@@ -307,7 +309,7 @@ def _ranked(frame: pd.DataFrame, item: str, fig_cfg: dict, key: str | None = Non
 
 def _count_labels(ax, studies, percents, span: float) -> None:
     for y, count, percent in zip(range(len(studies)), studies, percents):
-        ax.text(count + span * 0.015, y, f"{int(count)} ({percent:.1f}%)", va="center", ha="left", fontsize=9, color="#333333")
+        ax.text(count + span * 0.015, y, f"{int(count)}", va="center", ha="left", fontsize=9, color="#333333")
 
 
 def _record_pie(ax, records: pd.DataFrame, category: str, palette: dict, fig_cfg: dict, key: str) -> None:
@@ -328,6 +330,7 @@ def _record_pie(ax, records: pd.DataFrame, category: str, palette: dict, fig_cfg
         text.set_zorder(3)
         text.set_clip_on(False)
     pie_ax.add_artist(plt.Circle((0, 0), 0.38, facecolor="white", edgecolor="none", zorder=2))
+    pie_ax.text(0, 0, "% of\nrecords", ha="center", va="center", fontsize=9 if wide else 7, color="#4D4D4D", zorder=5)
     ax.legend(wedges, labels, frameon=False, loc="upper center", bbox_to_anchor=(0.78, -0.16), fontsize=8.5, ncol=2, handlelength=0.9, columnspacing=0.9, borderaxespad=0)
 
 
@@ -513,7 +516,24 @@ def _rq3_panel(fig, subspec, gains, summary, task, color, xlabel: str):
     _forest(middle_summary, median, ci_low, ci_high, 0.5, color, marker="D", ms=5)
     middle_summary.set_xlabel(xlabel, fontsize=8)
     label_x = ci_high + (high - low) * 0.03
-    middle_summary.text(label_x, 0.5, f"Median {median:.2f} [{ci_low:.2f}, {ci_high:.2f}]", va="center", ha="left", fontsize=8, fontweight="bold", clip_on=False)
+    label = middle_summary.text(label_x, 0.5, f"Median {median:.2f} [{ci_low:.2f}, {ci_high:.2f}]", va="center", ha="left", fontsize=8, fontweight="bold", clip_on=False)
+    return middle, middle_summary, label
+
+
+def _fit_summary_label(point_ax, summary_ax, label, renderer) -> None:
+    pad = 8
+    text_box = label.get_window_extent(renderer)
+    axes_box = summary_ax.get_window_extent(renderer)
+    if text_box.x1 <= axes_box.x1 - pad:
+        return
+    x0, _ = summary_ax.get_xlim()
+    anchor = label.get_position()[0]
+    usable = axes_box.width - pad - text_box.width
+    if usable <= 1 or anchor <= x0:
+        return
+    new_right = x0 + (anchor - x0) * axes_box.width / usable
+    point_ax.set_xlim(x0, new_right)
+    summary_ax.set_xlim(x0, new_right)
 
 
 def rq3_gains(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
@@ -524,22 +544,50 @@ def rq3_gains(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
     tasks = _tasks(analysis_cfg)
     xlabel = _panel_cfg(fig_cfg, key, "A").get("xlabel", "Signed gain (pp)")
     fig = plt.figure(figsize=figure_size(fig_cfg, key))
-    outer = fig.add_gridspec(1, len(tasks), wspace=0.16)
+    outer = fig.add_gridspec(1, len(tasks), wspace=0.18)
+    panels = []
     for index, task in enumerate(tasks):
-        _rq3_panel(fig, outer[index], gains, synthesis.loc[task], task, _task_color(fig_cfg, task), xlabel)
-    fig.subplots_adjust(top=0.94, bottom=0.10, left=0.04, right=0.98)
+        panels.append(_rq3_panel(fig, outer[index], gains, synthesis.loc[task], task, _task_color(fig_cfg, task), xlabel))
+    fig.subplots_adjust(top=0.94, bottom=0.10, left=0.04, right=0.97)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    for panel in panels:
+        if panel is None:
+            continue
+        _fit_summary_label(*panel, renderer)
     return save_figure(fig, fig_cfg, "rq3_gains", fig_dir)
 
 
 
-def _fit_note(ax, fits, task: str, moderator: str) -> None:
+def _fit_note(fits, task: str, moderator: str) -> str | None:
     row = fits.loc[fits["Task"].eq(task) & fits["Moderator"].eq(moderator)]
     if row.empty:
-        return
+        return None
     pearson = float(row.iloc[0]["Pearson r"])
     p_value = float(row.iloc[0]["Permutation p"])
-    p_text = "p < 0.001" if p_value < 0.001 else f"p = {p_value:.3f}"
-    ax.text(0.97, 0.05, f"r = {pearson:.2f}\n{p_text}", transform=ax.transAxes, ha="right", va="bottom", fontsize=10, color="#333333", bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "none", "alpha": 0.9})
+    p_text = f"p = {p_value:.4f}" if p_value < 0.001 else f"p = {p_value:.3f}"
+    return f"r = {pearson:.2f}, {p_text}"
+
+
+def _place_fit_note(ax, text: str | None) -> None:
+    if not text:
+        return
+    shift = ScaledTranslation(0, 2 / 72, ax.figure.dpi_scale_trans)
+    ax.text(0.5, 1.0, text, transform=ax.transAxes + shift, ha="center", va="bottom", fontsize=8.5, color="#333333", clip_on=False)
+
+
+def _pad_axes(ax, x_pad: float = 0.08, y_below: float = 0.06, y_above: float = 0.14) -> None:
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    if ax.get_xscale() == "log":
+        low, high = np.log10(x0), np.log10(x1)
+        span = high - low
+        ax.set_xlim(10 ** (low - x_pad * span), 10 ** (high + x_pad * span))
+    else:
+        span = x1 - x0
+        ax.set_xlim(x0 - x_pad * span, x1 + x_pad * span)
+    span = y1 - y0
+    ax.set_ylim(y0 - y_below * span, y1 + y_above * span)
 
 
 def rq4_moderators(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
@@ -557,11 +605,11 @@ def rq4_moderators(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
     tasks = _tasks(analysis_cfg)
     minimum = int(analysis_cfg["analysis"]["minimum_regression_studies"])
     fig = plt.figure(figsize=figure_size(fig_cfg, "rq4_moderators"))
-    grid = fig.add_gridspec(3, len(tasks), height_ratios=[1.15, 1.15, 1.0], hspace=0.72, wspace=0.46)
+    scatter = fig.add_gridspec(2, len(tasks), left=0.12, right=0.95, top=0.86, bottom=0.41, hspace=0.92, wspace=0.42)
     for column, task in enumerate(tasks):
         color = _task_color(fig_cfg, task)
         baseline = frame.loc[frame["Task"].eq(task)].dropna(subset=["study_baseline", "study_gain"])
-        baseline_ax = fig.add_subplot(grid[0, column])
+        baseline_ax = fig.add_subplot(scatter[0, column])
         baseline_ax.scatter(baseline["study_baseline"], baseline["study_gain"], color=color, s=22, alpha=0.75, edgecolors="none")
         if len(baseline) >= minimum and baseline["study_baseline"].nunique() >= 2:
             grid_x = np.linspace(baseline["study_baseline"].min(), baseline["study_baseline"].max(), 80)
@@ -570,16 +618,19 @@ def rq4_moderators(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
             if low is not None:
                 baseline_ax.fill_between(grid_x, low, high, color=color, alpha=0.15)
         baseline_ax.axhline(0, linestyle="--", color="#B0B0B0", lw=0.8)
-        baseline_ax.set_title(task, fontweight="bold", fontsize=13, pad=10)
+        _pad_axes(baseline_ax, y_above=0.22)
+        baseline_ax.set_title(task, fontweight="bold", fontsize=12, pad=22)
         baseline_ax.tick_params(axis="both", labelsize=11)
         _gray_frame(baseline_ax)
         baseline_ax.set_xlabel(panel_a.get("xlabel", "Baseline (%)"), fontsize=12)
         if column == 0:
             baseline_ax.set_ylabel(panel_a.get("ylabel", "Signed gain (pp)"), fontsize=12)
         _style(baseline_ax, "both")
-        _fit_note(baseline_ax, fits, task, "study_baseline")
+        letter_shift = ScaledTranslation(0, 20 / 72, fig.dpi_scale_trans)
+        baseline_ax.text(-0.03, 1.0, "ABCDEFG"[column], transform=baseline_ax.transAxes + letter_shift, fontsize=11, fontweight="bold", va="bottom", ha="right", clip_on=False)
+        _place_fit_note(baseline_ax, _fit_note(fits, task, "study_baseline"))
         size = frame.loc[frame["Task"].eq(task) & frame["Dataset Size (numeric)"].gt(0)].dropna(subset=["study_gain"])
-        size_ax = fig.add_subplot(grid[1, column])
+        size_ax = fig.add_subplot(scatter[1, column])
         size_ax.scatter(size["Dataset Size (numeric)"], size["study_gain"], color=color, s=22, alpha=0.75, edgecolors="none")
         if len(size) >= minimum and size["Dataset Size (numeric)"].nunique() >= 2:
             logged = np.log10(size["Dataset Size (numeric)"].to_numpy(float))
@@ -590,14 +641,18 @@ def rq4_moderators(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
                 size_ax.fill_between(10 ** grid_x, low, high, color=color, alpha=0.15)
         size_ax.axhline(0, linestyle="--", color="#B0B0B0", lw=0.8)
         size_ax.set_xscale("log")
+        _pad_axes(size_ax, x_pad=0.08, y_above=0.22)
         size_ax.tick_params(axis="both", labelsize=11)
         _gray_frame(size_ax)
         size_ax.set_xlabel(panel_b.get("xlabel", "Dataset size"), fontsize=12)
         if column == 0:
             size_ax.set_ylabel(panel_b.get("ylabel", "Signed gain (pp)"), fontsize=12)
         _style(size_ax, "both")
-        _fit_note(size_ax, fits, task, "log_dataset_size")
-    env_ax = fig.add_subplot(grid[2, :])
+        note_shift = ScaledTranslation(0, 2 / 72, fig.dpi_scale_trans)
+        size_ax.text(-0.03, 1.0, "ABCDEFG"[len(tasks) + column], transform=size_ax.transAxes + note_shift, fontsize=11, fontweight="bold", va="bottom", ha="right", clip_on=False)
+        _place_fit_note(size_ax, _fit_note(fits, task, "log_dataset_size"))
+    env_grid = fig.add_gridspec(1, 1, left=0.36, right=0.95, top=0.27, bottom=0.07)
+    env_ax = fig.add_subplot(env_grid[0, 0])
     labels = []
     for task in tasks:
         levels = environment.loc[environment["Task"].eq(task)].sort_values("Median gain (pp)")
@@ -612,7 +667,8 @@ def rq4_moderators(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
     _gray_frame(env_ax)
     env_ax.set_xlabel(panel_c.get("xlabel", "Median gain (pp)"), fontsize=12)
     _style(env_ax, "x")
-    fig.subplots_adjust(left=0.32, right=0.98, top=0.90, bottom=0.07, hspace=0.78, wspace=0.50)
+    _pad_axes(env_ax, x_pad=0.08, y_below=0.12, y_above=0.16)
+    _corner(env_ax, "ABCDEFG"[2 * len(tasks)])
     return save_figure(fig, fig_cfg, "rq4_moderators", fig_dir)
 
 
@@ -652,11 +708,13 @@ def rq5_credibility(stat_dir, ready_dir, fig_dir, fig_cfg, analysis_cfg):
     }
     heat = quality.loc[quality["Criterion"].isin(criteria)].pivot_table(index="Criterion", columns="Judgment", values="Percent", aggfunc="sum", fill_value=0)
     heat = heat.reindex(index=criteria, columns=judgments, fill_value=0)
+    heat = heat.loc[:, heat.sum(axis=0) > 0]
+    judgments = list(heat.columns)
     heat.index = [labels.get(value, value) for value in heat.index]
     excluded = set(spec.get("exclude_scenarios", ["mean_within_study"]))
     scenarios = [scenario for scenario in analysis_cfg.get("sensitivity_scenarios", []) if scenario not in excluded]
     scenario_labels = {
-        "all_selected_comparisons": "All selected comparisons",
+        "all_selected_comparisons": "All studies",
         "exclude_high_risk": "Exclude high risk",
         "independent_test_set_only": "Independent test set only",
         "leakage_prevented_only": "Leakage prevented only",
